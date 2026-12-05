@@ -4,13 +4,16 @@ import hashlib
 import hmac
 import json
 import threading
+import time
+import uuid
 from io import StringIO
 from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import TestCase
+from django.db import close_old_connections
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from core import models
@@ -246,8 +249,82 @@ class RecordingServerTestCase(TestCase):
         delivered = delivery.deliver_pending()
         self.assertEqual(delivered, 1)
         self.assertFalse(WebhookEvent.objects.filter(pk=self.event.pk).exists())
+        self.assertEqual(delivery.pending_events().count(), 0)
         self.endpoint.refresh_from_db()
         self.assertIsNotNone(self.endpoint.last_delivery)
+
+    def test_a_leased_event_is_not_due_for_another_run(self):
+        now = timezone.now()
+        WebhookEvent.objects.filter(pk=self.event.pk).update(
+            lease_id=uuid.uuid4(),
+            lease_until=now + datetime.timedelta(seconds=delivery.LEASE_SECONDS),
+        )
+        self.assertEqual(delivery.pending_events(now).count(), 0)
+        self.assertEqual(delivery.deliver_pending(now=now), 0)
+        self.assertEqual(self.received, [])
+        self.assertTrue(WebhookEvent.objects.filter(pk=self.event.pk).exists())
+
+    def test_an_expired_lease_can_be_taken_over(self):
+        now = timezone.now()
+        WebhookEvent.objects.filter(pk=self.event.pk).update(
+            lease_id=uuid.uuid4(),
+            lease_until=now - datetime.timedelta(seconds=1),
+        )
+        self.assertEqual(delivery.deliver_pending(now=now), 1)
+        self.assertEqual(len(self.received), 1)
+        self.assertFalse(WebhookEvent.objects.filter(pk=self.event.pk).exists())
+
+    def test_only_one_run_can_claim_the_same_event(self):
+        now = timezone.now()
+        lease_until = now + datetime.timedelta(seconds=delivery.LEASE_SECONDS)
+        first = delivery.claim(self.event.pk, now, lease_until)
+        second = delivery.claim(self.event.pk, now, lease_until)
+        self.assertIsNotNone(first)
+        self.assertIsNone(second)
+
+    def test_a_run_that_lost_its_lease_cannot_record_a_failure(self):
+        now = timezone.now()
+        stale = uuid.uuid4()
+        current = uuid.uuid4()
+        WebhookEvent.objects.filter(pk=self.event.pk).update(
+            attempts=1,
+            last_error="the current run's failure",
+            lease_id=current,
+            lease_until=now + datetime.timedelta(seconds=delivery.LEASE_SECONDS),
+        )
+        self.assertFalse(
+            delivery._finish_failure(
+                self.event.pk, stale, RuntimeError("too late"), now
+            )
+        )
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.attempts, 1)
+        self.assertEqual(self.event.last_error, "the current run's failure")
+        self.assertEqual(self.event.lease_id, current)
+
+    def test_a_run_that_lost_its_lease_cannot_remove_a_delivered_event(self):
+        now = timezone.now()
+        stale = uuid.uuid4()
+        current = uuid.uuid4()
+        WebhookEvent.objects.filter(pk=self.event.pk).update(
+            lease_id=current,
+            lease_until=now + datetime.timedelta(seconds=delivery.LEASE_SECONDS),
+        )
+        self.assertFalse(delivery._finish_success(self.event.pk, stale))
+        self.assertTrue(WebhookEvent.objects.filter(pk=self.event.pk).exists())
+
+    def test_a_late_failure_cannot_put_a_delivered_event_back(self):
+        # The row is gone because another run delivered it. A run whose request
+        # timed out afterwards must not re-create the row by saving its failure.
+        event_id = self.event.pk
+        WebhookEvent.objects.filter(pk=event_id).delete()
+        self.assertFalse(
+            delivery._finish_failure(
+                event_id, uuid.uuid4(), TimeoutError("timed out"), timezone.now()
+            )
+        )
+        self.assertFalse(WebhookEvent.objects.filter(pk=event_id).exists())
+        self.assertEqual(delivery.pending_events().count(), 0)
 
     def test_a_failed_delivery_is_tried_again_later(self):
         self.status = 500
@@ -381,3 +458,61 @@ class BodyTestCase(TestCase):
         first = WebhookEvent(type="sleep.updated", object_id="abc")
         second = WebhookEvent(type="sleep.updated", object_id="abc")
         self.assertNotEqual(first.event_id, second.event_id)
+
+
+class ConcurrentDeliveryTestCase(TransactionTestCase):
+    """
+    Two runs reading the same due list must not both send each event.
+
+    The HTTP call is replaced with a recorder so this exercises the claim and
+    completion logic without depending on a listening socket.
+    """
+
+    def setUp(self):
+        self.endpoint = WebhookEndpoint.objects.create(
+            name="Concurrent", url="http://receiver.test/hook", secret="secret"
+        )
+        self.event_ids = [
+            WebhookEvent.objects.create(
+                endpoint=self.endpoint,
+                type="feeding.created",
+                object_id=str(index),
+            ).event_id
+            for index in range(10)
+        ]
+
+    def test_two_runs_deliver_each_event_once(self):
+        received = []
+        received_lock = threading.Lock()
+        start = threading.Barrier(2)
+        errors = []
+
+        def record(endpoint, event, timeout=delivery.TIMEOUT):
+            with received_lock:
+                received.append(str(event.event_id))
+            time.sleep(0.01)
+
+        def run():
+            start.wait()
+            close_old_connections()
+            try:
+                delivery.deliver_pending(timeout=2)
+            except Exception as error:
+                errors.append(error)
+            finally:
+                close_old_connections()
+
+        with patch("webhooks.delivery.post", record):
+            threads = [threading.Thread(target=run, daemon=True) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+            self.assertEqual(errors, [])
+
+        expected = {str(event_id) for event_id in self.event_ids}
+        self.assertEqual(set(received), expected)
+        self.assertEqual(len(received), len(expected), "an event was sent twice")
+        self.assertEqual(WebhookEvent.objects.count(), 0)
+        self.assertEqual(delivery.pending_events().count(), 0)

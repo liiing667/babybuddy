@@ -16,7 +16,10 @@ import logging
 import ssl
 import time
 import urllib.parse
+import uuid
 
+from django.db import OperationalError
+from django.db.models import Q
 from django.utils import timezone
 
 from webhooks.models import WebhookEvent, WebhookEndpoint
@@ -29,6 +32,129 @@ MAX_ATTEMPTS = 5
 
 #: Seconds to wait for the receiving application before abandoning a try.
 TIMEOUT = 10
+
+#: Shortest time a claim is held, in seconds. A claim has to outlive the
+#: request it covers: if it expires while a slow request is still running,
+#: another run may claim the same event and send it again. This is a floor
+#: rather than the whole value, so a longer ``timeout`` gets a longer lease.
+LEASE_SECONDS = 30
+
+#: SQLite locks the whole database while a write is in progress, and two
+#: delivery processes can meet there. A lock is temporary, so a claim is
+#: retried for a moment instead of failing the run.
+LOCK_RETRY_ATTEMPTS = 8
+LOCK_RETRY_DELAY = 0.02
+
+
+def _retry_locked(operation):
+    """
+    Run a database operation, retrying while the database is briefly locked.
+    """
+    for attempt in range(LOCK_RETRY_ATTEMPTS):
+        try:
+            return operation()
+        except OperationalError as error:
+            message = str(error).lower()
+            if "locked" not in message and "busy" not in message:
+                raise
+            if attempt == LOCK_RETRY_ATTEMPTS - 1:
+                raise
+            time.sleep(LOCK_RETRY_DELAY * (attempt + 1))
+
+
+def pending_events(now=None):
+    """
+    The events a run may claim now.
+
+    An event that another run has claimed is left out until its lease expires.
+    An event that is not due yet, an event that has used its attempts and an
+    event belonging to a switched-off endpoint are left out as well.
+    :param now: the current time, defaulting to the real one
+    :return: a queryset of due, unclaimed events
+    """
+    now = now or timezone.now()
+    return WebhookEvent.objects.filter(
+        next_attempt__lte=now, endpoint__active=True
+    ).filter(Q(lease_until__isnull=True) | Q(lease_until__lte=now))
+
+
+def _lease_length(timeout):
+    """
+    How long a claim must last for a request with this timeout.
+    """
+    return max(timeout + 5, LEASE_SECONDS)
+
+
+def claim(event_id, now, lease_until):
+    """
+    Claim one event for this run.
+
+    The check and the write are one statement, so two runs reading the same
+    due list cannot both win. The loser sees a lease that is neither empty nor
+    expired and sends nothing.
+    :param event_id: the primary key of the event to claim
+    :param now: the current time
+    :param lease_until: when this claim may be taken over by another run
+    :return: the lease token, or ``None`` if another run has the event
+    """
+    lease_id = uuid.uuid4()
+    claimed = _retry_locked(
+        lambda: WebhookEvent.objects.filter(
+            pk=event_id,
+            next_attempt__lte=now,
+            endpoint__active=True,
+        )
+        .filter(Q(lease_until__isnull=True) | Q(lease_until__lte=now))
+        .update(lease_id=lease_id, lease_until=lease_until)
+    )
+    return lease_id if claimed else None
+
+
+def _finish_failure(event_id, lease_id, error, now):
+    """
+    Record a failed attempt, but only if this run still holds the lease.
+
+    A run that stopped and lost its lease must not write over the attempt
+    another run has since made, and in particular must not write over its
+    failure reason. Clearing the lease here lets the next run retry as soon as
+    ``next_attempt`` says it may.
+    """
+
+    def record_failure():
+        event = WebhookEvent.objects.filter(pk=event_id, lease_id=lease_id).first()
+        if event is None:
+            return False
+        event.attempts += 1
+        event.last_error = str(error)[:255]
+        if event.attempts >= MAX_ATTEMPTS:
+            event.next_attempt = None
+        else:
+            event.next_attempt = now + datetime.timedelta(
+                minutes=2 ** (event.attempts - 1)
+            )
+        return bool(
+            WebhookEvent.objects.filter(pk=event_id, lease_id=lease_id).update(
+                attempts=event.attempts,
+                last_error=event.last_error,
+                next_attempt=event.next_attempt,
+                lease_id=None,
+                lease_until=None,
+            )
+        )
+
+    updated = _retry_locked(record_failure)
+    return bool(updated)
+
+
+def _finish_success(event_id, lease_id):
+    """
+    Take a delivered event out of the queue, but only while this run holds its
+    lease. Returns whether the event was still ours to finish.
+    """
+    deleted, _ = _retry_locked(
+        lambda: WebhookEvent.objects.filter(pk=event_id, lease_id=lease_id).delete()
+    )
+    return bool(deleted)
 
 
 def signature(secret, timestamp, body):
@@ -133,37 +259,62 @@ def deliver_pending(timeout=TIMEOUT, now=None):
     An endpoint that has been switched off is left out entirely, and what was
     queued for it waits rather than arriving somewhere nobody wants it.
 
+    An event is claimed with a recoverable lease before it is sent. Two runs
+    may read the same due list, but only one can claim each event, so the
+    receiver is not told about the same change twice by them. A run that stops
+    halfway leaves its claim behind; once the lease expires another run can
+    take the event over. The event id stays the same across that recovery,
+    which is what lets a receiver discard a repeat.
+
     An event that goes out is removed, so the table holds only what still has
-    to be sent or has been given up on and is not read through again.
+    to be sent or has been given up on and is not read through again. Only the
+    run that still holds the lease may remove it or record its failure.
 
     :param timeout: seconds to wait for a response
     :param now: the current time, defaulting to the real one
     :return: the number of events delivered
     """
     now = now or timezone.now()
+    lease_until = now + datetime.timedelta(seconds=_lease_length(timeout))
     delivered = 0
-    for event in WebhookEvent.objects.filter(
-        next_attempt__lte=now, endpoint__active=True
-    ).select_related("endpoint"):
+    event_ids = _retry_locked(
+        lambda: list(pending_events(now).values_list("id", flat=True))
+    )
+    for event_id in event_ids:
+        lease_id = claim(event_id, now, lease_until)
+        if lease_id is None:
+            # Another run claimed this event between the list and the claim,
+            # or it changed in a way that makes it no longer ours to send.
+            continue
+        try:
+            event = _retry_locked(
+                lambda: WebhookEvent.objects.select_related("endpoint").get(pk=event_id)
+            )
+        except WebhookEvent.DoesNotExist:
+            continue
         endpoint = event.endpoint
         try:
             post(endpoint, event, timeout=timeout)
         except Exception as error:
-            event.attempts += 1
-            event.last_error = str(error)[:255]
-            if event.attempts >= MAX_ATTEMPTS:
-                event.next_attempt = None
-            else:
-                event.next_attempt = now + datetime.timedelta(
-                    minutes=2 ** (event.attempts - 1)
+            if _finish_failure(event_id, lease_id, error, now):
+                logger.warning(
+                    "Webhook event %s to %s failed (%s).", event, endpoint.name, error
                 )
-            event.save(update_fields=["attempts", "last_error", "next_attempt"])
-            logger.warning(
-                "Webhook event %s to %s failed (%s).", event, endpoint.name, error
-            )
+            else:
+                logger.warning(
+                    "Webhook event %s to %s failed after its lease was lost.",
+                    event,
+                    endpoint.name,
+                )
         else:
-            delivered += 1
-            endpoint.last_delivery = now
-            endpoint.save(update_fields=["last_delivery"])
-            event.delete()
+            if _finish_success(event_id, lease_id):
+                delivered += 1
+                endpoint.last_delivery = now
+                _retry_locked(lambda: endpoint.save(update_fields=["last_delivery"]))
+            else:
+                logger.warning(
+                    "Webhook event %s to %s was sent after its lease was lost.",
+                    event,
+                    endpoint.name,
+                )
     return delivered

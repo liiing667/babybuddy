@@ -69,9 +69,12 @@ class WebhookEvent(models.Model):
     its announcement. The entry is the important half of that pair: an
     announcement can be missed, a feeding cannot be allowed to vanish.
 
-    Once the change has been sent to this endpoint the row is deleted, so what
-    the table holds is what still has to go out or has been given up on. There
-    is no history of what an endpoint was told.
+    A delivery run claims the row for a short, recoverable lease. While that
+    lease is held no other run sends it, and only the holder may record a
+    failure or remove the row after a success. Once the change has been sent
+    to this endpoint the row is deleted, so what the table holds is what still
+    has to go out or has been given up on. There is no history of what an
+    endpoint was told.
     """
 
     endpoint = models.ForeignKey(
@@ -108,6 +111,28 @@ class WebhookEvent(models.Model):
     )
     last_error = models.CharField(
         max_length=255, blank=True, verbose_name=_("Last error")
+    )
+    lease_id = models.UUIDField(
+        blank=True,
+        null=True,
+        editable=False,
+        db_index=True,
+        verbose_name=_("Lease ID"),
+        help_text=_(
+            "Identifies the delivery run that has claimed this event. A "
+            "completion only applies while the event still carries this value."
+        ),
+    )
+    lease_until = models.DateTimeField(
+        blank=True,
+        null=True,
+        editable=False,
+        db_index=True,
+        verbose_name=_("Lease until"),
+        help_text=_(
+            "Empty while nobody is sending this event. Once this time passes "
+            "another run may claim it, so a run that stopped can be recovered."
+        ),
     )
 
     class Meta:

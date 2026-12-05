@@ -114,6 +114,14 @@ four and eight minutes. After five attempts the event is left alone and stays
 in the database as a record of what happened. An event that is delivered is
 removed, so what remains is only what is still waiting or has been given up on.
 
+Before a run sends an event it claims it with a short lease. Another run that
+reads the same due list skips an event whose lease is still held, so two runs
+do not send the same queued change at the same time. The lease is also what
+lets a run that stopped halfway be recovered: once it expires, the next run
+claims the event and tries again. Only the run that still holds the lease may
+record a failed attempt or remove the event after a success, so a late result
+from an old run cannot overwrite the failure another run has since recorded.
+
 One endpoint that is down costs only its own events: they are the ones that
 fail, and everything else still goes out in the same run. What a slow endpoint
 costs is time, since the run works through the list in order and waits up to
@@ -170,12 +178,13 @@ something you expected it to hear.
 
 ## What this does not do
 
-Webhooks are a notification, not a delivery guarantee. Two runs of the command
-at the same time can send the same change twice, and the same change goes out
-again on every attempt that comes back with a failure. `X-BabyBuddy-Event-Id`
-is what tells a repeat from a second change, so keep the ones you have seen if
-you cannot afford to act on one twice. Baby Buddy sends one
-request per change and gives up after five attempts, and it does not keep a
-history of what an endpoint was told. An endpoint that was switched off and on
-again has missed whatever happened in between, and the API is what tells it
-where things stand now.
+Webhooks are a notification, not a delivery guarantee. The lease keeps two
+running commands from sending the same queued change together, but a run that
+stops mid-request can have its lease expire and the change sent again. The
+same change also goes out again on every attempt that comes back with a
+failure. `X-BabyBuddy-Event-Id` stays the same across all of those, so keep
+the ones you have seen if you cannot afford to act on one twice. Baby Buddy
+sends one request per change and gives up after five attempts, and it does not
+keep a history of what an endpoint was told. An endpoint that was switched off
+and on again has missed whatever happened in between, and the API is what
+tells it where things stand now.

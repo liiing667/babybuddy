@@ -21,6 +21,7 @@ class WebhookEventAdmin(admin.ModelAdmin):
         "created",
         "attempts",
         "next_attempt",
+        "lease_until",
     )
     list_filter = ("type", "endpoint")
     search_fields = ("type", "object_id", "last_error")
@@ -33,6 +34,8 @@ class WebhookEventAdmin(admin.ModelAdmin):
         "attempts",
         "next_attempt",
         "last_error",
+        "lease_id",
+        "lease_until",
     )
 
     def has_add_permission(self, request):
