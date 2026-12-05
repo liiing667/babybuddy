@@ -1,6 +1,4 @@
 # -*- coding: utf-8 -*-
-from django.db.models import Count, Case, When
-from django.db.models.functions import TruncDate
 from django.utils.translation import gettext as _
 from django.utils.translation import get_language
 
@@ -8,6 +6,7 @@ import plotly.offline as plotly
 import plotly.graph_objs as go
 
 from reports import utils
+from reports.ranges import local_date
 
 
 def diaperchange_types(changes):
@@ -16,31 +15,39 @@ def diaperchange_types(changes):
     :param changes: a QuerySet of Diaper Change instances.
     :returns: a tuple of the graph's html and javascript.
     """
-    changes = (
-        changes.annotate(date=TruncDate("time"))
-        .values("date")
-        .annotate(wet_count=Count(Case(When(wet=True, then=1))))
-        .annotate(solid_count=Count(Case(When(solid=True, then=1))))
-        .annotate(total=Count("id"))
-        .order_by("-date")
-    )
+    # ``TruncDate`` in the database uses the database timezone (usually UTC).
+    # An entry shortly after midnight in the account's timezone would then be
+    # counted on the previous day.  Group the already-loaded entries with the
+    # active account timezone so the chart and the detail list agree.
+    totals = {}
+    for change in changes:
+        day = local_date(change.time)
+        totals.setdefault(
+            day,
+            {"wet": 0, "solid": 0, "total": 0},
+        )
+        totals[day]["wet"] += 1 if change.wet else 0
+        totals[day]["solid"] += 1 if change.solid else 0
+        totals[day]["total"] += 1
+
+    dates = sorted(totals, reverse=True)
 
     solid_trace = go.Scatter(
         mode="markers",
         name=_("Solid"),
-        x=list(changes.values_list("date", flat=True)),
-        y=list(changes.values_list("solid_count", flat=True)),
+        x=dates,
+        y=[totals[day]["solid"] for day in dates],
     )
     wet_trace = go.Scatter(
         mode="markers",
         name=_("Wet"),
-        x=list(changes.values_list("date", flat=True)),
-        y=list(changes.values_list("wet_count", flat=True)),
+        x=dates,
+        y=[totals[day]["wet"] for day in dates],
     )
     total_trace = go.Scatter(
         name=_("Total"),
-        x=list(changes.values_list("date", flat=True)),
-        y=list(changes.values_list("total", flat=True)),
+        x=dates,
+        y=[totals[day]["total"] for day in dates],
     )
 
     layout_args = utils.default_graph_layout_options()

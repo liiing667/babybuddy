@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
-from django.db.models import Count
-from django.db.models.functions import TruncDate
 from django.utils.translation import gettext as _
 
 import plotly.offline as plotly
 import plotly.graph_objs as go
 
 from reports import utils
+from reports.ranges import local_date
 
 
 def medication_frequency(instances):
@@ -16,21 +15,21 @@ def medication_frequency(instances):
     :param instances: a QuerySet of Medication instances.
     :returns: a tuple of the graph's html and javascript.
     """
-    totals = (
-        instances.annotate(date=TruncDate("time"))
-        .values("date")
-        .annotate(count=Count("id"))
-        .order_by("date")
-    )
+    totals = {}
+    for instance in instances:
+        day = local_date(instance.time)
+        totals[day] = totals.get(day, 0) + 1
 
     if not totals:
         return None, None
 
+    days = sorted(totals)
+
     trace = go.Scatter(
         name=_("Frequency"),
         line=dict(shape="spline"),
-        x=list(totals.values_list("date", flat=True)),
-        y=list(totals.values_list("count", flat=True)),
+        x=days,
+        y=[totals[day] for day in days],
         fill="tozeroy",
     )
 

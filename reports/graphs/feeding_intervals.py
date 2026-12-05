@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 from django.db.models import Count, Sum
-from django.db.models.functions import TruncDate
 from django.utils.translation import gettext as _
 
 import plotly.offline as plotly

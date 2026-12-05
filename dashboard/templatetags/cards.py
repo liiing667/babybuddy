@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 from datetime import timedelta
 from django import template
-from django.db.models import Avg, Count, Q, Sum
-from django.db.models.functions import TruncDate
+from django.db.models import Q, Sum
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
@@ -10,6 +9,7 @@ from django.utils.translation import gettext as _
 import collections
 
 from core import models
+from reports.ranges import local_date
 from core.templatetags.misc import feeding_time_diff_base
 
 register = template.Library()
@@ -710,14 +710,14 @@ def _nap_statistics(child):
     if naps["count"] > 0:
         naps["average"] = naps["total"] / naps["count"]
 
-    naps_avg = (
-        instances.annotate(date=TruncDate("start"))
-        .values("date")
-        .annotate(naps_count=Count("id"))
-        .order_by()
-        .aggregate(Avg("naps_count"))
-    )
-    naps["avg_per_day"] = naps_avg["naps_count__avg"]
+    # Count on the account's local calendar day.  A database TruncDate uses
+    # UTC and can put an early-morning nap on the previous day.
+    per_day = {}
+    for instance in instances:
+        day = local_date(instance.start)
+        per_day[day] = per_day.get(day, 0) + 1
+    if per_day:
+        naps["avg_per_day"] = sum(per_day.values()) / len(per_day)
 
     return naps
 

@@ -4,6 +4,48 @@
 {% block breadcrumbs %}{{ block.super }}{% endblock %}
 {% block content %}
     <div class="container-fluid">
+        <form method="get" class="row g-2 align-items-end mb-3 report-range-form">
+            <div class="col-auto">
+                <label for="report-end" class="form-label">{% trans "Last day" %}</label>
+                <input id="report-end"
+                       type="date"
+                       class="form-control"
+                       name="end"
+                       value="{% if report_range %}{{ report_range.end_date|date:"Y-m-d" }}{% else %}{{ report_default_end|date:"Y-m-d" }}{% endif %}">
+            </div>
+            <div class="col-auto">
+                <label for="report-days" class="form-label">{% trans "Days" %}</label>
+                <input id="report-days"
+                       type="number"
+                       class="form-control"
+                       name="days"
+                       min="1"
+                       max="366"
+                       value="{% if report_range %}{{ report_range.days }}{% else %}7{% endif %}">
+            </div>
+            <div class="col-auto">
+                <button type="submit" class="btn btn-primary">{% trans "Apply" %}</button>
+            </div>
+            {% if report_range %}
+                <div class="col-auto">
+                    <a class="btn btn-link" href="{{ request.path }}">{% trans "Show all data" %}</a>
+                </div>
+                <div class="col-auto small text-body-secondary">
+                    {% blocktrans with start=report_range.start_date|date end=report_range.end_date|date tz=report_timezone %}
+                        {{ start }} – {{ end }} ({{ tz }})
+                    {% endblocktrans %}
+                </div>
+            {% else %}
+                <div class="col-auto small text-body-secondary">
+                    {% blocktrans with tz=report_timezone %}Dates use {{ tz }}{% endblocktrans %}
+                </div>
+            {% endif %}
+        </form>
+        {% if report_range_error %}
+            <div class="alert alert-danger" role="alert">
+                {% trans "Invalid report range:" %} {{ report_range_error.message }}
+            </div>
+        {% endif %}
         {% if html %}
             {{ html|safe }}
         {% else %}
@@ -14,6 +56,36 @@
                     <i class="icon-sad" aria-hidden="true"></i>
                 </div>
             </div>
+        {% endif %}
+        {% if report_details %}
+            <h2 class="h4 mt-4">{% trans "Details" %} ({{ report_details|length }})</h2>
+            <p class="text-body-secondary small">
+                {% blocktrans with first=report_detail_start|date last=report_detail_end|date tz=report_timezone %}
+                    Chart endpoint and detail list both end on {{ last }}; the inclusive range starts {{ first }} ({{ tz }}).
+                {% endblocktrans %}
+            </p>
+            <div class="table-responsive">
+                <table class="table table-sm table-striped">
+                    <thead>
+                        <tr>
+                            <th scope="col">{% trans "Date" %}</th>
+                            <th scope="col">{% trans "Time" %}</th>
+                            <th scope="col">{% trans "Entry" %}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for detail in report_details %}
+                            <tr>
+                                <td>{{ detail.date|date }}</td>
+                                <td>{{ detail.time|time }}</td>
+                                <td>{{ detail.object }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% elif report_range %}
+            <p class="text-body-secondary mt-4">{% trans "No entries in the selected range." %}</p>
         {% endif %}
     </div>
 {% endblock %}

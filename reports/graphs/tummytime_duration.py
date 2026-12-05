@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-from django.db.models import Count, Sum
-from django.db.models.functions import TruncDate
+from datetime import timedelta
+
 from django.utils.translation import gettext as _
 
 import plotly.offline as plotly
@@ -9,6 +9,7 @@ import plotly.graph_objs as go
 from core.utils import duration_parts
 
 from reports import utils
+from reports.ranges import local_date
 
 
 def tummytime_duration(instances):
@@ -18,30 +19,29 @@ def tummytime_duration(instances):
     :param instances: a QuerySet of TummyTime instances.
     :returns: a tuple of the graph's html and javascript.
     """
-    totals = (
-        instances.annotate(date=TruncDate("start"))
-        .values("date")
-        .annotate(count=Count("id"))
-        .annotate(sum=Sum("duration"))
-        .order_by("-date")
-    )
+    totals = {}
+    for instance in instances:
+        day = local_date(instance.start)
+        total = totals.setdefault(day, {"count": 0, "sum": timedelta()})
+        total["count"] += 1
+        if instance.duration:
+            total["sum"] += instance.duration
 
-    sums = []
-    for total in totals:
-        sums.append(total["sum"])
+    days = sorted(totals, reverse=True)
+    sums = [totals[day]["sum"] for day in days]
 
     trace_avg = go.Bar(
         name=_("Total duration"),
-        x=list(totals.values_list("date", flat=True)),
-        y=[td.seconds / 60 for td in sums],
+        x=days,
+        y=[td.total_seconds() / 60 for td in sums],
         hoverinfo="text",
         text=[_duration_string_ms(td) for td in sums],
     )
     trace_count = go.Scatter(
         name=_("Number of sessions"),
         mode="markers",
-        x=list(totals.values_list("date", flat=True)),
-        y=list(totals.values_list("count", flat=True)),
+        x=days,
+        y=[totals[day]["count"] for day in days],
         yaxis="y2",
         hoverinfo="y",
     )

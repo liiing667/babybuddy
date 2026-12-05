@@ -1,19 +1,48 @@
 # -*- coding: utf-8 -*-
-import time
+from datetime import date, datetime, timedelta
+
+from django.utils import timezone
+
+from .ranges import normalize_datetime
 
 
-def autorangeoptions(dates, padding=10000000):
+def autorangeoptions(dates, padding=10000000, tz=None):
     """
     Default autorange mix and max for all graphs.
     See: https://github.com/babybuddy/babybuddy/issues/706
     :param dates: list of datetime.date objects organized latest to oldest.
     :param padding: additional padding to add to the bounds.
+    :param tz: timezone the graph is rendered for. Defaults to the active
+        account timezone.
     :return: a dict of our autorange options.
     """
+    dates = [value for value in dates if value is not None]
+    if not dates:
+        return {}
+
+    tz = tz or timezone.get_current_timezone()
+
+    def milliseconds(value):
+        value = normalize_datetime(value, tz)
+        return int(value.timestamp() * 1000)
+
+    newest = dates[0]
+    oldest = dates[-1]
+    newest_ms = milliseconds(newest)
+    oldest_ms = milliseconds(oldest)
+
+    # Results grouped by day are represented by midnight values. Expand the
+    # allowed plot range to the whole first/last day so an evening entry is not
+    # clipped off the end of the graph.
+    if isinstance(oldest, date) and not isinstance(oldest, datetime):
+        oldest_ms -= int(timedelta(days=1).total_seconds() * 1000)
+    if isinstance(newest, date) and not isinstance(newest, datetime):
+        newest_ms += int(timedelta(days=1).total_seconds() * 1000)
+
     return dict(
         {
-            "minallowed": int(time.mktime(dates[-1].timetuple())) * 1000 - padding,
-            "maxallowed": int(time.mktime(dates[0].timetuple())) * 1000 + padding,
+            "minallowed": oldest_ms - padding,
+            "maxallowed": newest_ms + padding,
         },
     )
 

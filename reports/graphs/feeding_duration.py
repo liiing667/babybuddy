@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
-import time
+from datetime import timedelta
 
-from django.db.models import Count, Sum
-from django.db.models.functions import TruncDate
 from django.utils.translation import gettext as _
 
 import plotly.offline as plotly
@@ -11,6 +9,7 @@ import plotly.graph_objs as go
 from core.utils import duration_parts
 
 from reports import utils
+from reports.ranges import local_date
 
 
 def feeding_duration(instances):
@@ -24,31 +23,33 @@ def feeding_duration(instances):
     :param instances: a QuerySet of Feeding instances.
     :returns: a tuple of the graph's html and javascript.
     """
-    totals = (
-        instances.annotate(date=TruncDate("start"))
-        .values("date")
-        .annotate(count=Count("id"))
-        .annotate(sum=Sum("duration"))
-        .order_by("-date")
-    )
+    # Group in the account timezone instead of letting the database truncate
+    # to UTC.  This keeps an early-morning feeding on the local day it was
+    # recorded.
+    totals = {}
+    for instance in instances:
+        day = local_date(instance.start)
+        total = totals.setdefault(day, {"count": 0, "sum": timedelta()})
+        total["count"] += 1
+        if instance.duration:
+            total["sum"] += instance.duration
 
-    averages = []
-    for total in totals:
-        averages.append(total["sum"] / total["count"])
+    days = sorted(totals, reverse=True)
+    averages = [totals[day]["sum"] / totals[day]["count"] for day in days]
 
     trace_avg = go.Scatter(
         name=_("Average duration"),
         line=dict(shape="spline"),
-        x=list(totals.values_list("date", flat=True)),
-        y=[td.seconds / 60 for td in averages],
+        x=days,
+        y=[td.total_seconds() / 60 for td in averages],
         hoverinfo="text",
         text=[_duration_string_ms(td) for td in averages],
     )
     trace_count = go.Scatter(
         name=_("Total feedings"),
         mode="markers",
-        x=list(totals.values_list("date", flat=True)),
-        y=list(totals.values_list("count", flat=True)),
+        x=days,
+        y=[totals[day]["count"] for day in days],
         yaxis="y2",
         hoverinfo="y",
     )
