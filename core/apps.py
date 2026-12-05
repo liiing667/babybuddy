@@ -125,3 +125,9 @@ class CoreConfig(AppConfig):
             add_caregiver_group_permissions,
             dispatch_uid="core.add_caregiver_group_permissions",
         )
+        from . import signals
+
+        signals.connect_tag_signals(self.get_model("Tag"))
+        from django.contrib.auth import get_user_model
+
+        signals.connect_user_signals(get_user_model())

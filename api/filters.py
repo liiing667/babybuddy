@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
 from core import models
+from core.tag_expressions import parse_tag_expression
 from django_filters import rest_framework as filters
-
-
-class CharInFilter(filters.BaseInFilter, filters.CharFilter):
-    pass
+from rest_framework.exceptions import ValidationError
 
 
 class ChildFieldFilter(filters.FilterSet):
@@ -14,11 +12,35 @@ class ChildFieldFilter(filters.FilterSet):
 
 
 class TagsFieldFilter(filters.FilterSet):
-    tags = CharInFilter(
+    tags = filters.CharFilter(
         field_name="tags__name",
         label="tag",
-        help_text="A list of tag names, comma separated",
+        method="filter_tag_expression",
+        help_text=(
+            "A tag expression. Quote names containing spaces or commas, "
+            'e.g. tags="nap, home" OR night. Combine with AND/OR and prefix '
+            "a term with - or NOT to exclude it."
+        ),
     )
+
+    def filter_tag_expression(self, queryset, name, value):
+        parsed = parse_tag_expression(value)
+        if not parsed.is_valid:
+            # DRF turns this into a 400 whose body points at the exact
+            # characters the client must correct, instead of silently
+            # splitting the value into non-existent tags.
+            raise ValidationError(
+                {
+                    "tags": [
+                        {
+                            "message": item["message"],
+                            "position": item["position"],
+                        }
+                        for item in parsed.errors
+                    ]
+                }
+            )
+        return parsed.filter_queryset(queryset, models.Tag, name)
 
     class Meta:
         abstract = True

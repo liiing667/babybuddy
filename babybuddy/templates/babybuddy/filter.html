@@ -1,4 +1,17 @@
 {% load i18n widget_tweaks %}
+{% if tag_filter_errors %}
+    <div class="alert alert-danger" role="alert" data-testid="tag-filter-errors">
+        {% trans "The tag filter could not be applied:" %}
+        <ul>
+            {% for error in tag_filter_errors %}
+                <li>
+                    {{ error.message }}
+                    <code>@{{ error.position }}</code>
+                </li>
+            {% endfor %}
+        </ul>
+    </div>
+{% endif %}
 <form id="filter_form"
       role="form"
       action=""
@@ -20,8 +33,33 @@
             <button type="submit" class="btn btn-sm btn-primary me-2">{% trans "Filter" %}</button>
             <a href="{{ request.path }}" class="btn btn-sm btn-error">{% trans "Reset" %}</a>
         </div>
+        {% if saved_views %}
+            <div class="col-xs-12 col-sm-auto mt-3 mt-sm-0">
+                <label for="saved-view-select" class="col-form-label col-form-label-sm">
+                    {% trans "Saved views" %}
+                </label>
+                <select id="saved-view-select"
+                        class="form-select form-select-sm d-inline-block w-auto"
+                        onchange="if (this.value) window.location.href='{{ request.path }}?view=' + encodeURIComponent(this.value);">
+                    <option value="">{% trans "Load a saved view…" %}</option>
+                    {% for saved in saved_views %}
+                        <option value="{{ saved }}">{{ saved }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+        {% endif %}
     </div>
     <input type="hidden" name="filtered" value="1" />
+    <div class="col-xs-12 col-sm-auto mt-2">
+        <label for="save-view-name" class="col-form-label col-form-label-sm">
+            {% trans "Save view as" %}
+        </label>
+        <input type="text"
+               id="save-view-name"
+               name="save_view"
+               class="form-control form-control-sm d-inline-block w-auto"
+               placeholder='{% trans "View name" %}' />
+    </div>
 </form>
 <p>
     <a class="btn btn btn-sm"

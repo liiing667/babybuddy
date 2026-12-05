@@ -8,6 +8,7 @@ from rest_framework import routers
 from rest_framework.schemas import get_schema_view
 
 from . import views
+from .saved_views import SavedTagViewView
 
 
 class ExtraPath(NamedTuple):
@@ -66,6 +67,11 @@ router.register(r"webhook-endpoints", views.WebhookEndpointViewSet)
 router.register(r"weight", views.WeightViewSet)
 
 router.add_detail_path("profile", "profile", views.ProfileView.as_view())
+router.add_detail_path(
+    "saved-views",
+    "saved-views",
+    SavedTagViewView.as_view(),
+)
 router.add_detail_path(
     "schema",
     "openapi-schema",

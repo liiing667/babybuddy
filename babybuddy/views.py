@@ -82,6 +82,37 @@ class BabyBuddyFilterView(FilterView):
     # TODO Figure out the correct way to use this.
     strict = False
 
+    #: Parser errors for the current request, exposed to templates and tests.
+    tag_filter_errors = None
+
+    def get(self, request, *args, **kwargs):
+        # Evaluate the filterset early so a malformed tag expression returns a
+        # correctable 400 instead of rendering as an empty "successful" page.
+        from core.filters import TagExpressionValidationError
+
+        try:
+            return super().get(request, *args, **kwargs)
+        except TagExpressionValidationError as error:
+            self.tag_filter_errors = error.errors
+            return render(
+                request,
+                self.template_name,
+                self.get_tag_error_context(error),
+                status=400,
+            )
+
+    def get_tag_error_context(self, error):
+        filterset_class = self.get_filterset_class()
+        empty_queryset = self.get_queryset().none()
+        context = self.get_context_data(
+            filter=filterset_class(
+                data=self.request.GET, queryset=empty_queryset
+            ),
+            object_list=empty_queryset,
+        )
+        context["tag_filter_errors"] = error.errors
+        return context
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         children = {o.child for o in context["object_list"] if hasattr(o, "child")}
