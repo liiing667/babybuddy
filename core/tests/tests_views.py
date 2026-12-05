@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import datetime
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.core.management import call_command
@@ -403,3 +404,91 @@ class TimelinePermissionsTestCase(TestCase):
         content = page.content.decode()
         self.assertIn("Timeline Medication", content)
         self.assertIn("Timeline private note", content)
+
+
+class TimelineMultiDayActivityTestCase(TestCase):
+    """
+    An activity spanning one or more whole days must show an understandable
+    "in progress" state on every covered day, while the ordinary end-of-day
+    start/end records are never duplicated.
+    """
+
+    fixtures = ["tests.json"]
+
+    def setUp(self):
+        self.child = models.Child.objects.first()
+        # A sleep from the night of day 1 until the evening of day 3.
+        self.day_1 = timezone.make_aware(datetime.datetime(2023, 1, 1))
+        self.day_2 = timezone.make_aware(datetime.datetime(2023, 1, 2))
+        self.day_3 = timezone.make_aware(datetime.datetime(2023, 1, 3))
+        self.sleep = models.Sleep.objects.create(
+            child=self.child,
+            start=self.day_1.replace(hour=21, minute=0),
+            end=self.day_3.replace(hour=19, minute=0),
+            notes="Extra long sleep",
+        )
+        self.c = HttpClient()
+        self.url = "/children/{}/".format(self.child.slug)
+
+    def _login(self, codenames):
+        user = get_user_model().objects.create_user(
+            username="carer", password="password", is_active=True
+        )
+        user.user_permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label="core", codename__in=codenames
+            )
+        )
+        self.c.login(username="carer", password="password")
+        return user
+
+    def _events(self, day):
+        response = self.c.get(
+            self.url + "?date=" + day.strftime("%Y-%m-%d")
+        )
+        self.assertEqual(response.status_code, 200)
+        return response.context["timeline_objects"]
+
+    def test_ongoing_marker_on_each_of_three_duty_days(self):
+        self._login(("view_child", "view_sleep"))
+
+        day_1_events = self._events(self.day_1)
+        day_2_events = self._events(self.day_2)
+        day_3_events = self._events(self.day_3)
+
+        # The boundary days keep their single start/end record.
+        self.assertEqual([e["type"] for e in day_1_events], ["start"])
+        self.assertEqual([e["type"] for e in day_3_events], ["end"])
+
+        # The fully covered middle day shows the baby is still sleeping.
+        self.assertEqual(len(day_2_events), 1)
+        ongoing = day_2_events[0]
+        self.assertEqual(ongoing["type"], "ongoing")
+        self.assertEqual(ongoing["model_name"], "sleep")
+        self.assertIn("Extra long sleep", ongoing["details"])
+
+        content = self.c.get(
+            self.url + "?date=2023-01-02"
+        ).content.decode()
+        self.assertIn("is still sleeping", content)
+        self.assertIn("bg-warning", content)
+
+    def test_ongoing_marker_hidden_without_sleep_permission(self):
+        self._login(("view_child", "view_feeding"))
+
+        events = self._events(self.day_2)
+        self.assertEqual(
+            [e for e in events if e["model_name"] == "sleep"], []
+        )
+        content = self.c.get(
+            self.url + "?date=2023-01-02"
+        ).content.decode()
+        self.assertNotIn("is still sleeping", content)
+
+    def test_sleep_list_still_lists_the_single_entry_once(self):
+        self._login(("view_child", "view_sleep"))
+        page = self.c.get("/sleep/")
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(
+            list(page.context["object_list"]).count(self.sleep), 1
+        )

@@ -65,9 +65,50 @@ def get_objects(date, child=None, user=None):
     return events
 
 
+def _day_bounds(min_date, max_date):
+    """Return the local (start, end) datetimes of the summarized day."""
+    day_start = timezone.localtime(min_date).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    day_end = timezone.localtime(max_date).replace(microsecond=999999)
+    return day_start, day_end
+
+
+def _add_ongoing_event(instance, min_date, max_date, events, event, details):
+    """
+    Add an "in progress" marker for an activity that spans the whole
+    summarized day, i.e. it started before the day began and ends after the
+    day ends. Without this, a multi-day activity (for example a long sleep
+    from one night to the next) would be invisible on the days in between.
+    The marker is anchored at midnight at the start of the summarized day,
+    so exactly one entry per covered day is ever produced (the real start
+    and end events remain on their own days).
+    """
+    day_start, day_end = _day_bounds(min_date, max_date)
+    if not (instance.start < day_start and instance.end > day_end):
+        return
+
+    events.append(
+        {
+            "time": day_start,
+            "event": event,
+            "details": details,
+            "edit_link": reverse(
+                "core:{}-update".format(instance.model_name), args=[instance.id]
+            ),
+            "model_name": instance.model_name,
+            "type": "ongoing",
+            "tags": instance.tags.all(),
+        }
+    )
+
+
 def _add_tummy_times(min_date, max_date, events, child=None):
     instances = TummyTime.objects.filter(
         Q(start__range=(min_date, max_date)) | Q(end__range=(min_date, max_date))
+        # Also pick up activities that only intersect the day in the middle
+        # of a multi-day span (their start and end are on other days).
+        | Q(start__lt=min_date, end__gt=max_date)
     ).order_by("-start")
     if child:
         instances = instances.filter(child=child)
@@ -78,6 +119,15 @@ def _add_tummy_times(min_date, max_date, events, child=None):
         if instance.notes:
             details.append(instance.notes)
         edit_link = reverse("core:tummytime-update", args=[instance.id])
+        _add_ongoing_event(
+            instance,
+            min_date,
+            max_date,
+            events,
+            _("%(child)s's tummy time is still in progress.")
+            % {"child": instance.child.first_name},
+            details,
+        )
         if min_date <= instance.start <= max_date:
             events.append(
                 {
@@ -112,6 +162,9 @@ def _add_tummy_times(min_date, max_date, events, child=None):
 def _add_sleeps(min_date, max_date, events, child=None):
     instances = Sleep.objects.filter(
         Q(start__range=(min_date, max_date)) | Q(end__range=(min_date, max_date))
+        # Also pick up sleeps that only intersect the day in the middle of a
+        # multi-day span (their start and end are on other days).
+        | Q(start__lt=min_date, end__gt=max_date)
     ).order_by("-start")
     if child:
         instances = instances.filter(child=child)
@@ -120,6 +173,15 @@ def _add_sleeps(min_date, max_date, events, child=None):
         if instance.notes:
             details.append(instance.notes)
         edit_link = reverse("core:sleep-update", args=[instance.id])
+        _add_ongoing_event(
+            instance,
+            min_date,
+            max_date,
+            events,
+            _("%(child)s is still sleeping.")
+            % {"child": instance.child.first_name},
+            details,
+        )
         if min_date <= instance.start <= max_date:
             events.append(
                 {
@@ -156,6 +218,9 @@ def _add_feedings(min_date, max_date, events, child=None):
 
     instances = Feeding.objects.filter(
         Q(start__range=(yesterday, max_date)) | Q(end__range=(min_date, max_date))
+        # Also pick up feedings that only intersect the day in the middle of a
+        # multi-day span (their start and end are on other days).
+        | Q(start__lt=min_date, end__gt=max_date)
     ).order_by("start")
     if child:
         instances = instances.filter(child=child)
@@ -180,6 +245,15 @@ def _add_feedings(min_date, max_date, events, child=None):
         }
 
         if instance.duration > timedelta(seconds=0):
+            _add_ongoing_event(
+                instance,
+                min_date,
+                max_date,
+                events,
+                _("%(child)s's feeding is still in progress.")
+                % {"child": instance.child.first_name},
+                details,
+            )
             if min_date <= instance.start <= max_date:
                 start_event = {
                     **base_object,

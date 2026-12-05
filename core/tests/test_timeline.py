@@ -1,5 +1,6 @@
 import datetime
 from django.test import TestCase
+from django.urls import reverse
 from django.utils import timezone
 from core import models
 from core.timeline import get_objects
@@ -54,6 +55,136 @@ class TimelineTestCase(TestCase):
                 self.assertEqual(events_day_2[0]["time"], end_time)
 
                 instance.delete()
+
+    def test_multi_day_events_show_progress_on_every_day(self):
+        """
+        An activity that spans one or more whole days (for example a sleep
+        from one night to the night after next) must remain visible on every
+        covered day. The start and end keep their own events, while each day
+        in between gets a single "ongoing" marker instead of disappearing.
+        """
+        day_1 = timezone.make_aware(datetime.datetime(2023, 1, 1))
+        day_2 = timezone.make_aware(datetime.datetime(2023, 1, 2))
+        day_3 = timezone.make_aware(datetime.datetime(2023, 1, 3))
+
+        start_time = day_1.replace(hour=21, minute=0)
+        end_time = day_3.replace(hour=19, minute=0)
+
+        models_to_test = [
+            models.Sleep,
+            models.TummyTime,
+            models.Feeding,
+        ]
+
+        for model in models_to_test:
+            with self.subTest(model=model.__name__):
+                create_kwargs = {
+                    "child": self.child,
+                    "start": start_time,
+                    "end": end_time,
+                }
+                if model is models.Feeding:
+                    create_kwargs.update(type="formula", method="bottle")
+                instance = model.objects.create(**create_kwargs)
+
+                events_day_1 = get_objects(date=day_1, child=self.child)
+                events_day_2 = get_objects(date=day_2, child=self.child)
+                events_day_3 = get_objects(date=day_3, child=self.child)
+
+                # Day 1: the real start event, and nothing else.
+                self.assertEqual(len(events_day_1), 1)
+                self.assertEqual(events_day_1[0]["type"], "start")
+                self.assertEqual(events_day_1[0]["time"], start_time)
+
+                # Day 2 (fully covered): one understandable "ongoing" marker.
+                self.assertEqual(len(events_day_2), 1)
+                ongoing = events_day_2[0]
+                self.assertEqual(ongoing["type"], "ongoing")
+                self.assertEqual(ongoing["model_name"], instance.model_name)
+                self.assertEqual(
+                    ongoing["time"],
+                    timezone.make_aware(datetime.datetime(2023, 1, 2)),
+                )
+                self.assertEqual(
+                    ongoing["edit_link"],
+                    reverse(
+                        "core:{}-update".format(instance.model_name),
+                        args=[instance.id],
+                    ),
+                )
+
+                # Day 3: the real end event, and nothing else.
+                self.assertEqual(len(events_day_3), 1)
+                self.assertEqual(events_day_3[0]["type"], "end")
+                self.assertEqual(events_day_3[0]["time"], end_time)
+
+                instance.delete()
+
+    def test_sleep_spanning_two_full_days(self):
+        """
+        A sleep covering two whole days must produce one ongoing marker on
+        each of those days, never a duplicated start or end.
+        """
+        day_1 = timezone.make_aware(datetime.datetime(2023, 2, 1))
+        day_2 = timezone.make_aware(datetime.datetime(2023, 2, 2))
+        day_3 = timezone.make_aware(datetime.datetime(2023, 2, 3))
+        day_4 = timezone.make_aware(datetime.datetime(2023, 2, 4))
+
+        sleep = models.Sleep.objects.create(
+            child=self.child,
+            start=day_1.replace(hour=22, minute=0),
+            end=day_4.replace(hour=6, minute=0),
+            notes="Very long sleep",
+        )
+
+        for day in (day_2, day_3):
+            events = get_objects(date=day, child=self.child)
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["type"], "ongoing")
+            self.assertEqual(events[0]["model_name"], "sleep")
+            self.assertIn("Very long sleep", events[0]["details"])
+
+        # The boundary days still carry their ordinary start/end events only.
+        day_1_events = get_objects(date=day_1, child=self.child)
+        day_4_events = get_objects(date=day_4, child=self.child)
+        self.assertEqual([e["type"] for e in day_1_events], ["start"])
+        self.assertEqual([e["type"] for e in day_4_events], ["end"])
+
+        sleep.delete()
+
+    def test_ongoing_markers_respect_permissions(self):
+        """
+        The ongoing marker belongs to the same model as the underlying
+        activity, so a caregiver without the matching `view` permission must
+        not see it either.
+        """
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Permission
+
+        day_1 = timezone.make_aware(datetime.datetime(2023, 3, 1))
+        day_2 = timezone.make_aware(datetime.datetime(2023, 3, 2))
+        day_3 = timezone.make_aware(datetime.datetime(2023, 3, 3))
+
+        models.Sleep.objects.create(
+            child=self.child,
+            start=day_1.replace(hour=21, minute=0),
+            end=day_3.replace(hour=7, minute=0),
+        )
+
+        user = get_user_model().objects.create_user(
+            username="limited", password="password", is_active=True
+        )
+        # Every core view permission except the sleep one.
+        user.user_permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label="core", codename__startswith="view_"
+            ).exclude(codename="view_sleep")
+        )
+
+        events = get_objects(date=day_2, child=self.child, user=user)
+        self.assertEqual(
+            [e for e in events if e["model_name"] == "sleep"], []
+        )
 
     def test_tummy_time_notes_appear_in_timeline(self):
         """

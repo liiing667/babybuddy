@@ -22,8 +22,11 @@
     <ul class="timeline m-auto">
         {% for object in timeline_objects %}
             <li {% cycle "" ' class="timeline-inverted"' %}>
-                <div class="timeline-badge {% if object.type == "start" %}bg-success{% elif object.type == "end" %}bg-danger{% else %}bg-info{% endif %}">
+                <div class="timeline-badge {% if object.type == "start" %}bg-success{% elif object.type == "end" %}bg-danger{% elif object.type == "ongoing" %}bg-warning{% else %}bg-info{% endif %}">
                     <i class="icon-{{ object.model_name }}"></i>
+                    {% if object.type == "ongoing" %}
+                        <span class="visually-hidden">{% trans "In progress" %}</span>
+                    {% endif %}
                 </div>
                 <div class="card text-end">
                     <div class="card-body">

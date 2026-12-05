@@ -2009,6 +2009,10 @@ msgstr "距離上一次 %(since)s"
 msgid "No events"
 msgstr "沒有事件"
 
+#: core/templates/timeline/_timeline.html
+msgid "In progress"
+msgstr "進行中"
+
 #: core/templatetags/datetime.py:26
 msgid "Today"
 msgstr "今天"
@@ -2037,6 +2041,11 @@ msgstr "昨天"
 msgid "%(child)s started tummy time!"
 msgstr "%(child)s 開始了趴玩時光！"
 
+#: core/timeline.py
+#, python-format
+msgid "%(child)s's tummy time is still in progress."
+msgstr "%(child)s 的趴玩時光仍在進行中。"
+
 #: core/timeline.py:93
 #, python-format
 msgid "%(child)s finished tummy time."
@@ -2047,6 +2056,11 @@ msgstr "%(child)s 結束了趴玩。"
 msgid "%(child)s fell asleep."
 msgstr "%(child)s 睡著了。"
 
+#: core/timeline.py
+#, python-format
+msgid "%(child)s is still sleeping."
+msgstr "%(child)s 仍在睡眠中。"
+
 #: core/timeline.py:135
 #, python-format
 msgid "%(child)s woke up."
@@ -2056,6 +2070,11 @@ msgstr "%(child)s 醒了。"
 #, python-format
 msgid "%(child)s started feeding."
 msgstr "%(child)s 開始餵食。"
+
+#: core/timeline.py
+#, python-format
+msgid "%(child)s's feeding is still in progress."
+msgstr "%(child)s 的餵食仍在進行中。"
 
 #: core/timeline.py:192
 #, python-format
