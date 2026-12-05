@@ -40,7 +40,7 @@
             </thead>
             <tbody>
                 {% for feeding in object_list %}
-                    {% with prev_feeding=object_list|next:forloop.counter0 %}
+                    {% with prev_feeding=feeding.previous_feeding %}
                         <tr>
                             <td>
                                 <div class="btn-group btn-group-sm"

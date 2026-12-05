@@ -203,6 +203,27 @@ class FeedingList(PermissionRequiredMixin, BabyBuddyPaginatedView, BabyBuddyFilt
     permission_required = ("core.view_feeding",)
     filterset_class = filters.FeedingFilter
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        feedings = list(context.get("object_list") or [])
+        page_obj = context.get("page_obj")
+
+        # The "Previous" interval for the oldest row on a page depends on the
+        # first row of the following page. Fetch that one extra row so the
+        # baseline survives pagination and page refreshes.
+        following = []
+        if feedings and page_obj is not None:
+            offset = page_obj.start_index() - 1 + len(feedings)
+            following = list(page_obj.paginator.object_list[offset : offset + 1])
+
+        for feeding in feedings:
+            feeding.previous_feeding = None
+        for feeding, previous_feeding in zip(feedings, feedings[1:] + following):
+            feeding.previous_feeding = previous_feeding
+
+        context["object_list"] = feedings
+        return context
+
 
 class FeedingAdd(CoreAddView):
     model = models.Feeding

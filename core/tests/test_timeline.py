@@ -195,3 +195,61 @@ class TimelineTestCase(TestCase):
         feeding.delete()
         diaper.delete()
         sleep.delete()
+
+    def test_cross_day_makeup_feeding_keeps_interval_baseline(self):
+        """
+        A feeding backfilled across midnight must keep the previous-feeding
+        baseline on the day where only its end event is shown, and the next
+        feeding on that day must still use the makeup's start as its baseline.
+        """
+        day_1 = timezone.make_aware(datetime.datetime(2023, 1, 1))
+        day_2 = timezone.make_aware(datetime.datetime(2023, 1, 2))
+
+        def create_feeding(start, end=None):
+            return models.Feeding.objects.create(
+                child=self.child,
+                start=start,
+                end=end or start,
+                type="formula",
+                method="bottle",
+            )
+
+        create_feeding(day_1.replace(hour=8))
+        create_feeding(day_1.replace(hour=19))
+        makeup = create_feeding(
+            day_1.replace(hour=22, minute=30),
+            day_2.replace(hour=0, minute=30),
+        )
+        next_feeding = create_feeding(day_2.replace(hour=8))
+
+        def normalise(value):
+            return value.replace("\xa0", " ")
+
+        events_day_1 = get_objects(date=day_1, child=self.child)
+        makeup_start = next(
+            event
+            for event in events_day_1
+            if event.get("type") == "start" and event["time"] == makeup.start
+        )
+        self.assertEqual(
+            normalise(makeup_start["time_since_prev"]), "3 hours, 30 minutes"
+        )
+
+        events_day_2 = get_objects(date=day_2, child=self.child)
+        makeup_end = next(
+            event
+            for event in events_day_2
+            if event.get("type") == "end" and event["time"] == makeup.end
+        )
+        self.assertEqual(
+            normalise(makeup_end["time_since_prev"]), "3 hours, 30 minutes"
+        )
+
+        next_start = next(
+            event
+            for event in events_day_2
+            if event["model_name"] == "feeding" and event["time"] == next_feeding.start
+        )
+        self.assertEqual(
+            normalise(next_start["time_since_prev"]), "9 hours, 30 minutes"
+        )

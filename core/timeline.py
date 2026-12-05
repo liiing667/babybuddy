@@ -199,6 +199,11 @@ def _add_feedings(min_date, max_date, events, child=None):
                     "type": "end",
                     "duration": duration_string(instance.duration),
                 }
+                # When the feeding started before this day, its start event is
+                # not on this timeline. Keep the cross-day baseline visible on
+                # the end event so the interval is not lost across midnight.
+                if not min_date <= instance.start <= max_date:
+                    end_event["time_since_prev"] = time_since_prev
 
                 events.append(end_event)
         else:
